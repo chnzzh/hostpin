@@ -134,7 +134,7 @@ func (a *API) latencyOverview(ctx context.Context, authenticated bool) (model.La
 
 func (a *API) loadLatencyOverview(ctx context.Context, authenticated bool) (model.LatencyOverview, error) {
 	now := time.Now().UTC()
-	probeNodes, err := a.store.ListLatencyNodes(ctx, authenticated)
+	probeNodes, err := a.listActiveLatencyNodes(ctx, authenticated)
 	if err != nil {
 		return model.LatencyOverview{}, err
 	}
@@ -153,7 +153,7 @@ func (a *API) loadLatencyOverview(ctx context.Context, authenticated bool) (mode
 		visibleProbes[node.ID] = struct{}{}
 	}
 
-	nodes, err := a.store.ListNodes(ctx, authenticated)
+	nodes, err := a.listActiveNodes(ctx, authenticated)
 	if err != nil {
 		return model.LatencyOverview{}, err
 	}
@@ -165,7 +165,7 @@ func (a *API) loadLatencyOverview(ctx context.Context, authenticated bool) (mode
 			nodeOrder[node.ID] = index
 		}
 	}
-	tasks, err := a.store.ListProbeTasks(ctx, "")
+	tasks, err := a.listActiveProbeTasks(ctx, "")
 	if err != nil {
 		return model.LatencyOverview{}, err
 	}
@@ -433,18 +433,18 @@ func downsampleLatency(input []model.LatencyResult, maxPoints int) []model.Laten
 }
 
 func (a *API) handleAdminLatency(w http.ResponseWriter, r *http.Request) {
-	nodes, err := a.store.ListLatencyNodes(r.Context(), true)
+	nodes, err := a.listActiveLatencyNodes(r.Context(), true)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "store_error", "could not list measurement nodes")
 		return
 	}
-	targets, err := a.store.ListAllProbeTasks(r.Context())
+	targets, err := a.listAllActiveProbeTasks(r.Context())
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "store_error", "could not list latency targets")
 		return
 	}
 	targets = probeTasksByPurpose(targets, "latency")
-	monitors, err := a.store.ListNodes(r.Context(), true)
+	monitors, err := a.listActiveNodes(r.Context(), true)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "store_error", "could not list monitored nodes")
 		return
@@ -509,6 +509,10 @@ func (a *API) handleAdminUpdateLatencyNode(w http.ResponseWriter, r *http.Reques
 
 func (a *API) handleAdminDeleteLatencyNode(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
+	if a.isDeletingNode(id) {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
 	node, err := a.store.GetNode(r.Context(), id)
 	if err != nil || !node.CanMeasureLatency() {
 		writeError(w, http.StatusNotFound, "probe_node_not_found", "measurement node was not found")
@@ -527,15 +531,12 @@ func (a *API) handleAdminDeleteLatencyNode(w http.ResponseWriter, r *http.Reques
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
-	if err := a.store.DeleteNode(r.Context(), id); err != nil {
+	admin := adminFromContext(r.Context())
+	if err := a.deleteNodeDetached(id, admin.Username, "latency.node.delete", node.Name); err != nil && !errors.Is(err, store.ErrNotFound) {
 		a.logger.Error("delete measurement node", "node", id, "error", err)
 		writeError(w, http.StatusInternalServerError, "delete_failed", "could not delete measurement node")
 		return
 	}
-	a.invalidateLatencyCache()
-	a.revokeAgentStreams(id)
-	admin := adminFromContext(r.Context())
-	_ = a.store.AppendAudit(r.Context(), admin.Username, "latency.node.delete", id, node.Name, time.Now().UTC())
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -660,7 +661,11 @@ func (a *API) handleAdminDeleteLatencyTarget(w http.ResponseWriter, r *http.Requ
 		writeError(w, http.StatusBadRequest, "invalid_id", "invalid latency target id")
 		return
 	}
-	all, err := a.store.ListAllProbeTasks(r.Context())
+	if a.isDeletingTask(id) {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	all, err := a.listAllActiveProbeTasks(r.Context())
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "store_error", "could not inspect latency targets")
 		return
@@ -676,13 +681,11 @@ func (a *API) handleAdminDeleteLatencyTarget(w http.ResponseWriter, r *http.Requ
 		writeError(w, http.StatusNotFound, "latency_target_not_found", "latency target was not found")
 		return
 	}
-	if err := a.store.DeleteProbeTask(r.Context(), id); err != nil {
+	admin := adminFromContext(r.Context())
+	if err := a.deleteProbeTaskDetached(id, admin.Username, "latency.target.delete", ""); err != nil && !errors.Is(err, store.ErrNotFound) {
 		a.logger.Error("delete latency target", "task_id", id, "error", err)
 		writeError(w, http.StatusInternalServerError, "store_error", "could not delete latency target")
 		return
 	}
-	a.invalidateLatencyCache()
-	admin := adminFromContext(r.Context())
-	_ = a.store.AppendAudit(r.Context(), admin.Username, "latency.target.delete", strconv.FormatInt(id, 10), "", time.Now().UTC())
 	w.WriteHeader(http.StatusNoContent)
 }

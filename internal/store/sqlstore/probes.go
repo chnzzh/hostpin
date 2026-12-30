@@ -150,11 +150,12 @@ func (s *SQLStore) DeleteProbeTask(ctx context.Context, id int64) error {
 		return mapSQLError(err)
 	}
 	if s.driver == "sqlite" {
-		deleted, err := s.deleteRowsBatched(ctx, "probe_results", "task_id", id, sqliteRetentionBatchSize)
+		_, _ = s.db.ExecContext(ctx, `UPDATE probe_tasks SET enabled = 0, public = 0 WHERE id = ?`, id)
+		deleted, err := s.deleteRowsBatched(ctx, "probe_results", "task_id", id, sqliteDeleteBatchSize)
 		if err != nil {
 			return err
 		}
-		if deleted >= sqliteRetentionBatchSize && s.sqliteFile {
+		if deleted >= sqliteDeleteBatchSize && s.sqliteFile {
 			_, _ = s.db.ExecContext(ctx, `PRAGMA wal_checkpoint(PASSIVE)`)
 		}
 	}

@@ -39,6 +39,10 @@ func (a *API) handleAdminExportBackup(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnauthorized, "invalid_password", "administrator password is invalid")
 		return
 	}
+	if err := a.waitPendingDeletes(r.Context()); err != nil {
+		a.writeBackupError(w, err, "could not create backup")
+		return
+	}
 	_ = a.store.AppendAudit(r.Context(), admin.Username, "backup.export", "site", "encrypted portable backup", time.Now().UTC())
 	exported, err := a.backups.Export(r.Context(), request.Passphrase)
 	request.CurrentPassword, request.Passphrase = "", ""
@@ -104,6 +108,11 @@ func (a *API) handleAdminImportBackup(w http.ResponseWriter, r *http.Request) {
 			if strings.TrimSpace(values["confirmation"]) != "RESTORE" {
 				part.Close()
 				writeError(w, http.StatusBadRequest, "restore_confirmation_required", "type RESTORE to confirm replacement")
+				return
+			}
+			if err := a.waitPendingDeletes(r.Context()); err != nil {
+				part.Close()
+				a.writeBackupError(w, err, "could not validate backup")
 				return
 			}
 			manifest, err = a.backups.StageRestore(r.Context(), part, values["passphrase"], admin.Username)

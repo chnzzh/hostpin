@@ -232,7 +232,14 @@ func (a *API) authenticateAgent(r *http.Request) (model.Node, model.AgentConfig,
 	if err != nil {
 		return model.Node{}, model.AgentConfig{}, store.ErrUnauthorized
 	}
-	return a.store.AuthenticateAgent(r.Context(), tokenID, tokenHash)
+	node, cfg, err := a.store.AuthenticateAgent(r.Context(), tokenID, tokenHash)
+	if err != nil {
+		return model.Node{}, model.AgentConfig{}, err
+	}
+	if a.isDeletingNode(node.ID) {
+		return model.Node{}, model.AgentConfig{}, store.ErrUnauthorized
+	}
+	return node, cfg, nil
 }
 
 func (a *API) handleAgentReport(w http.ResponseWriter, r *http.Request) {
@@ -256,7 +263,7 @@ func (a *API) handleAgentReport(w http.ResponseWriter, r *http.Request) {
 	} else {
 		_ = a.store.UpdateAgentSeen(r.Context(), node.ID, report.Identity, now, a.clientIP(r))
 	}
-	tasks, _ := a.store.ListProbeTasks(r.Context(), node.ID)
+	tasks, _ := a.listActiveProbeTasks(r.Context(), node.ID)
 	for _, result := range report.ProbeResults {
 		if probeTaskAllowed(tasks, result.TaskID) {
 			a.acceptProbe(node, result, now)
@@ -292,6 +299,9 @@ func (a *API) acceptSample(ctx context.Context, node model.Node, cfg model.Agent
 }
 
 func (a *API) acceptProbe(node model.Node, result model.ProbeResult, now time.Time) {
+	if a.isDeletingNode(node.ID) || a.isDeletingTask(result.TaskID) {
+		return
+	}
 	result.NodeID, result.ReceivedAt = node.ID, now
 	if a.recordEnabled.Load() && a.persister != nil {
 		a.persister.EnqueueProbe(result)
@@ -330,7 +340,7 @@ func (a *API) handleAgentConfig(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnauthorized, "invalid_agent_token", "agent authentication failed")
 		return
 	}
-	tasks, _ := a.store.ListProbeTasks(r.Context(), node.ID)
+	tasks, _ := a.listActiveProbeTasks(r.Context(), node.ID)
 	writeJSON(w, http.StatusOK, map[string]any{"config": cfg, "tasks": tasks, "server_time": time.Now().UTC()})
 }
 
@@ -359,10 +369,10 @@ func (a *API) handleAgentStream(w http.ResponseWriter, r *http.Request) {
 			cancel()
 		}
 	}()
-	if _, err := a.store.GetNode(ctx, node.ID); err != nil {
+	if _, err := a.getActiveNode(ctx, node.ID); err != nil {
 		return
 	}
-	tasks, _ := a.store.ListProbeTasks(ctx, node.ID)
+	tasks, _ := a.listActiveProbeTasks(ctx, node.ID)
 	lastConfigRefresh := time.Now().UTC()
 	if err := writeAgentAck(ctx, connection, model.AgentAck{
 		Type: "hello", Accepted: true, ServerTime: time.Now().UTC(), Config: cfg,
@@ -392,7 +402,7 @@ func (a *API) handleAgentStream(w http.ResponseWriter, r *http.Request) {
 		if now.Sub(lastConfigRefresh) >= 15*time.Second {
 			lastConfigRefresh = now
 			refreshCtx, refreshCancel := context.WithTimeout(ctx, 2*time.Second)
-			currentNode, nodeErr := a.store.GetNode(refreshCtx, node.ID)
+			currentNode, nodeErr := a.getActiveNode(refreshCtx, node.ID)
 			if errors.Is(nodeErr, store.ErrNotFound) {
 				refreshCancel()
 				return
@@ -406,7 +416,7 @@ func (a *API) handleAgentStream(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 			if refreshCtx.Err() == nil {
-				if current, taskErr := a.store.ListProbeTasks(refreshCtx, node.ID); taskErr == nil {
+				if current, taskErr := a.listActiveProbeTasks(refreshCtx, node.ID); taskErr == nil {
 					tasks = current
 					refreshedTasks = tasks
 				}

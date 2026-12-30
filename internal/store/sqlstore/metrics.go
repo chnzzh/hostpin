@@ -18,7 +18,10 @@ const metricColumns = `node_id, ts, sequence, collected_at, boot_id, clock_offse
 
 const rollupSourceColumns = `node_id, sequence, collected_at, boot_id, clock_offset_ms, cpu, load1, load5, load15, memory_total, memory_used, swap_total, swap_used, disk_total, disk_used, net_rx_bps, net_tx_bps, net_rx_bytes, net_tx_bytes, monthly_rx_bytes, monthly_tx_bytes, tcp_connections, udp_connections, processes, temperature, uptime_seconds`
 
-const sqliteRetentionBatchSize = 25000
+const (
+	sqliteRetentionBatchSize = 5000
+	sqliteDeleteBatchSize    = 2500
+)
 
 var metricUpsertQuery = `INSERT INTO metrics_raw(` + metricColumns + `) VALUES(` + strings.TrimSuffix(strings.Repeat("?,", 29), ",") + `)
 		ON CONFLICT(node_id, ts) DO UPDATE SET
@@ -401,6 +404,13 @@ func (s *SQLStore) deleteRowsBatched(ctx context.Context, table, column string, 
 		if affected < batchSize {
 			return total, nil
 		}
+		if batchSize >= 1000 {
+			select {
+			case <-ctx.Done():
+				return total, ctx.Err()
+			case <-time.After(2 * time.Millisecond):
+			}
+		}
 	}
 }
 
@@ -428,6 +438,13 @@ func (s *SQLStore) deleteExpiredRows(ctx context.Context, table string, cutoff t
 		}
 		if affected < batchSize {
 			return nil
+		}
+		if batchSize >= 1000 {
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(2 * time.Millisecond):
+			}
 		}
 	}
 }

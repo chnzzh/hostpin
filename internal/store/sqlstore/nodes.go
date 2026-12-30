@@ -301,6 +301,9 @@ func (s *SQLStore) DeleteNode(ctx context.Context, id string) error {
 		return mapSQLError(err)
 	}
 	if s.driver == "sqlite" {
+		_, _ = s.db.ExecContext(ctx, `UPDATE nodes SET hidden = 1, latency_enabled = 0 WHERE id = ?`, id)
+		_, _ = s.db.ExecContext(ctx, `UPDATE probe_tasks SET enabled = 0, public = 0 WHERE purpose = 'latency' AND target_node_id = ?`, id)
+
 		taskRows, err := s.readDB.QueryContext(ctx, s.q(`SELECT id FROM probe_tasks WHERE purpose = 'latency' AND target_node_id = ?`), id)
 		if err != nil {
 			return err
@@ -322,20 +325,20 @@ func (s *SQLStore) DeleteNode(ctx context.Context, id string) error {
 
 		var totalDeleted int64
 		for _, taskID := range taskIDs {
-			deleted, err := s.deleteRowsBatched(ctx, "probe_results", "task_id", taskID, sqliteRetentionBatchSize)
+			deleted, err := s.deleteRowsBatched(ctx, "probe_results", "task_id", taskID, sqliteDeleteBatchSize)
 			if err != nil {
 				return err
 			}
 			totalDeleted += deleted
 		}
 		for _, table := range []string{"probe_results", "metrics_raw", "metrics_5m", "metrics_1h", "alert_events"} {
-			deleted, err := s.deleteRowsBatched(ctx, table, "node_id", id, sqliteRetentionBatchSize)
+			deleted, err := s.deleteRowsBatched(ctx, table, "node_id", id, sqliteDeleteBatchSize)
 			if err != nil {
 				return err
 			}
 			totalDeleted += deleted
 		}
-		if totalDeleted >= sqliteRetentionBatchSize && s.sqliteFile {
+		if totalDeleted >= sqliteDeleteBatchSize && s.sqliteFile {
 			_, _ = s.db.ExecContext(ctx, `PRAGMA wal_checkpoint(PASSIVE)`)
 		}
 	}

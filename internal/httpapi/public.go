@@ -61,7 +61,7 @@ func (a *API) handlePublicNodes(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "store_error", "could not read site settings")
 		return
 	}
-	nodes, err := a.store.ListNodes(r.Context(), authenticated)
+	nodes, err := a.listActiveNodes(r.Context(), authenticated)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "store_error", "could not list nodes")
 		return
@@ -91,7 +91,7 @@ func (a *API) handlePublicNode(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnauthorized, "private_site", "this site is private")
 		return
 	}
-	node, err := a.store.GetNode(r.Context(), chi.URLParam(r, "id"))
+	node, err := a.getActiveNode(r.Context(), chi.URLParam(r, "id"))
 	if errors.Is(err, store.ErrNotFound) || node.Role != model.NodeRoleMonitor || (node.Hidden && !authenticated) {
 		writeError(w, http.StatusNotFound, "node_not_found", "node was not found")
 		return
@@ -262,7 +262,7 @@ func downsampleProbeResults(input []model.ProbeResult, maxPoints int) []model.Pr
 }
 
 func (a *API) visibleNodeSet(ctx context.Context, authenticated bool) (map[string]struct{}, error) {
-	nodes, err := a.store.ListNodes(ctx, authenticated)
+	nodes, err := a.listActiveNodes(ctx, authenticated)
 	if err != nil {
 		return nil, err
 	}
@@ -404,7 +404,7 @@ func (a *API) handlePublicLive(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *API) publicLiveNodeIDs(ctx context.Context, authenticated bool) ([]string, error) {
-	nodes, err := a.store.ListNodes(ctx, authenticated)
+	nodes, err := a.listActiveNodes(ctx, authenticated)
 	if err != nil {
 		return nil, err
 	}

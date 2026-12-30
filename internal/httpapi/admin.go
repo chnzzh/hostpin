@@ -21,7 +21,7 @@ import (
 )
 
 func (a *API) handleAdminNodes(w http.ResponseWriter, r *http.Request) {
-	nodes, err := a.store.ListNodes(r.Context(), true)
+	nodes, err := a.listActiveNodes(r.Context(), true)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "store_error", "could not list nodes")
 		return
@@ -30,7 +30,7 @@ func (a *API) handleAdminNodes(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *API) handleAdminUpdateNode(w http.ResponseWriter, r *http.Request) {
-	node, err := a.store.GetNode(r.Context(), chi.URLParam(r, "id"))
+	node, err := a.getActiveNode(r.Context(), chi.URLParam(r, "id"))
 	if errors.Is(err, store.ErrNotFound) {
 		writeError(w, http.StatusNotFound, "node_not_found", "node was not found")
 		return
@@ -134,12 +134,17 @@ func sameCoordinate(left, right *float64) bool {
 
 func (a *API) handleAdminDeleteNode(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
+	if a.isDeletingNode(id) {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
 	node, nodeErr := a.store.GetNode(r.Context(), id)
 	if nodeErr != nil || node.Role != model.NodeRoleMonitor {
 		writeError(w, http.StatusNotFound, "node_not_found", "node was not found")
 		return
 	}
-	if err := a.store.DeleteNode(r.Context(), id); errors.Is(err, store.ErrNotFound) {
+	admin := adminFromContext(r.Context())
+	if err := a.deleteNodeDetached(id, admin.Username, "node.delete", ""); errors.Is(err, store.ErrNotFound) {
 		writeError(w, http.StatusNotFound, "node_not_found", "node was not found")
 		return
 	} else if err != nil {
@@ -147,12 +152,6 @@ func (a *API) handleAdminDeleteNode(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "delete_failed", "could not delete node")
 		return
 	}
-	a.invalidateLatencyCache()
-	a.revokeAgentStreams(id)
-	a.hub.Delete(id)
-	a.traffic.Delete(id)
-	admin := adminFromContext(r.Context())
-	_ = a.store.AppendAudit(r.Context(), admin.Username, "node.delete", id, "", time.Now().UTC())
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -494,7 +493,7 @@ func generateTemporaryEnrollmentPIN() (string, error) {
 }
 
 func (a *API) handleAdminProbeTasks(w http.ResponseWriter, r *http.Request) {
-	tasks, err := a.store.ListAllProbeTasks(r.Context())
+	tasks, err := a.listAllActiveProbeTasks(r.Context())
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "store_error", "could not list probe tasks")
 		return
@@ -623,13 +622,16 @@ func (a *API) handleAdminDeleteProbeTask(w http.ResponseWriter, r *http.Request)
 		writeError(w, http.StatusBadRequest, "invalid_id", "invalid probe task id")
 		return
 	}
-	if err := a.store.DeleteProbeTask(r.Context(), id); errors.Is(err, store.ErrNotFound) {
+	if a.isDeletingTask(id) {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	if err := a.deleteProbeTaskDetached(id, "", "", ""); errors.Is(err, store.ErrNotFound) {
 		writeError(w, http.StatusNotFound, "probe_not_found", "probe task was not found")
 		return
 	} else if err != nil {
 		writeError(w, http.StatusInternalServerError, "store_error", "could not delete probe task")
 		return
 	}
-	a.invalidateLatencyCache()
 	w.WriteHeader(http.StatusNoContent)
 }

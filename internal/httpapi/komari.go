@@ -142,7 +142,7 @@ func (a *API) handleKomariNodes(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *API) komariNodes(ctx context.Context, authenticated bool) ([]map[string]any, error) {
-	nodes, err := a.store.ListNodes(ctx, authenticated)
+	nodes, err := a.listActiveNodes(ctx, authenticated)
 	if err != nil {
 		return nil, err
 	}
@@ -200,7 +200,7 @@ func nullableTime(value *time.Time) any {
 }
 
 func (a *API) komariLatest(ctx context.Context, authenticated bool) (map[string]map[string]any, error) {
-	nodes, err := a.store.ListNodes(ctx, authenticated)
+	nodes, err := a.listActiveNodes(ctx, authenticated)
 	if err != nil {
 		return nil, err
 	}

@@ -58,6 +58,14 @@ type API struct {
 	latencyCacheGen      uint64
 	latencyCache         [2]latencyCacheEntry
 	latencyOverviewCalls [2]*latencyOverviewCall
+	deleteSyncWait       time.Duration
+	deleteMu             sync.Mutex
+	deleteStopping       bool
+	deleteWorkerRunning  bool
+	deleteJobs           []func(context.Context)
+	deletingNodes        map[string]chan struct{}
+	deletingTasks        map[int64]chan struct{}
+	deleteWG             sync.WaitGroup
 	recordEnabled        atomic.Bool
 	shutdown        chan struct{}
 	shutdownOnce    sync.Once
@@ -73,7 +81,10 @@ func New(cfg config.Config, repository store.Store, hub *core.Hub, persister *co
 		requestRestore:  requestRestore,
 		defaultFrontend: webui.Handler(), logger: logger, secureCookies: publicURL.Scheme == "https",
 		allowedOrigins: make(map[string]struct{}), agentStreams: make(map[string]map[chan struct{}]struct{}),
-		shutdown: make(chan struct{}),
+		deleteSyncWait: defaultDeleteSyncWait,
+		deletingNodes:  make(map[string]chan struct{}),
+		deletingTasks:  make(map[int64]chan struct{}),
+		shutdown:       make(chan struct{}),
 	}
 	api.recordEnabled.Store(true)
 	nodes, _ := repository.ListNodes(context.Background(), true)
@@ -117,6 +128,9 @@ func New(cfg config.Config, repository store.Store, hub *core.Hub, persister *co
 
 func (a *API) Shutdown() {
 	a.shutdownOnce.Do(func() { close(a.shutdown) })
+	a.deleteMu.Lock()
+	a.deleteStopping = true
+	a.deleteMu.Unlock()
 	a.agentStreamsMu.Lock()
 	for nodeID, streams := range a.agentStreams {
 		for revoked := range streams {
@@ -125,6 +139,7 @@ func (a *API) Shutdown() {
 		delete(a.agentStreams, nodeID)
 	}
 	a.agentStreamsMu.Unlock()
+	a.deleteWG.Wait()
 }
 
 func (a *API) connectionContext(parent context.Context) (context.Context, context.CancelFunc) {
